@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Region
+import android.os.Build
 import android.text.TextUtils
 import android.text.format.DateUtils
 import android.view.Gravity
@@ -13,6 +14,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.Chronometer
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -26,6 +28,8 @@ internal class SessionOverlay(
     context: Context,
     stop: () -> Unit,
     private val onTouchRegionReady: () -> Unit = {},
+    private val legacyWindow: Boolean = false,
+    private val onLegacyPosition: ((left: Int, top: Int) -> Unit)? = null,
 ) : FrameLayout(context) {
     companion object {
         const val ENABLED = "session_controls"
@@ -207,12 +211,22 @@ internal class SessionOverlay(
     }
 
     private fun currentInsets(): SafeInsets? {
+        if (legacyWindow) {
+            val metrics = context.getSystemService(WindowManager::class.java)?.currentWindowMetrics ?: return null
+            val bars = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            return SafeInsets(bars.left, bars.top, bars.right, bars.bottom)
+        }
         val bars = rootWindowInsets?.getInsetsIgnoringVisibility(
             WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()) ?: return null
         return SafeInsets(bars.left, bars.top, bars.right, bars.bottom)
     }
 
     private fun position(x: Int, y: Int) {
+        if (legacyWindow) {
+            positionLegacyWindow(x, y)
+            return
+        }
         if (width <= 0 || height <= 0 || panel.width <= 0 || panel.height <= 0) return
         val placement = OverlayGeometry.place(
             windowWidth = width,
@@ -228,13 +242,37 @@ internal class SessionOverlay(
         topOffset = placement.topOffset
         panel.x = placement.left.toFloat()
         panel.y = placement.top.toFloat()
-        val surface = rootSurfaceControl ?: return
-        // Only the panel handles input. The rest of the window is a pass-through drawing surface.
-        if (touchTracker.shouldApply(placement.left, placement.top, placement.right, placement.bottom)) {
-            touchRegion.set(placement.left, placement.top, placement.right, placement.bottom)
-            surface.setTouchableRegion(touchRegion)
-            onTouchRegionReady()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val surface = rootSurfaceControl ?: return
+            // Only the panel handles input. The rest of the window is a pass-through drawing surface.
+            if (touchTracker.shouldApply(placement.left, placement.top, placement.right, placement.bottom)) {
+                touchRegion.set(placement.left, placement.top, placement.right, placement.bottom)
+                surface.setTouchableRegion(touchRegion)
+                onTouchRegionReady()
+            }
         }
+    }
+
+    /** Android 11/12 have no per-region touchable surface, so the controls live in a wrap-content window. */
+    private fun positionLegacyWindow(x: Int, y: Int) {
+        if (panel.width <= 0 || panel.height <= 0) return
+        val metrics = context.getSystemService(WindowManager::class.java)?.currentWindowMetrics ?: return
+        val bounds = metrics.bounds
+        val placement = OverlayGeometry.place(
+            windowWidth = bounds.width(),
+            windowHeight = bounds.height(),
+            panelWidth = panel.width,
+            panelHeight = panel.height,
+            insets = currentInsets(),
+            requestedEnd = x,
+            requestedTop = y,
+            rtl = layoutDirection == LAYOUT_DIRECTION_RTL,
+        )
+        endOffset = placement.endOffset
+        topOffset = placement.topOffset
+        panel.x = 0f
+        panel.y = 0f
+        onLegacyPosition?.invoke(placement.left, placement.top)
     }
 
     fun bounds(): Rect? = if (panel.isShown && panel.getGlobalVisibleRect(screenBounds)) screenBounds else null

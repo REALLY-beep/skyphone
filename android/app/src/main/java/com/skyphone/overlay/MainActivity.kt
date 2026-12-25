@@ -94,7 +94,9 @@ class MainActivity : Activity() {
             replay = it.getBoolean("replay")
             accountFromHome = it.getBoolean("accountFromHome")
         }
-        onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { back() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { back() }
+        }
         refreshAccount()
         show(page)
         if (savedInstanceState == null) handle(intent)
@@ -284,6 +286,11 @@ class MainActivity : Activity() {
         fastest.cancel()
         scope.cancel()
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) back() else super.onBackPressed()
     }
 
     fun back() {

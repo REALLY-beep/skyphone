@@ -2,6 +2,7 @@ package com.skyphone.overlay.service
 
 import android.content.Context
 import android.media.*
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 
@@ -99,7 +100,14 @@ class VoiceAudio(context: Context, private val interrupted: () -> Unit) : AudioD
             selectPreferredDevice()
         }
         override fun clearCommunicationDevice() {
-            manager.clearCommunicationDevice()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                manager.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching { if (manager.isBluetoothScoOn) manager.stopBluetoothSco() }
+                @Suppress("DEPRECATION")
+                manager.isSpeakerphoneOn = false
+            }
         }
     })
 
@@ -116,14 +124,38 @@ class VoiceAudio(context: Context, private val interrupted: () -> Unit) : AudioD
     }
 
     private fun selectPreferredDevice() {
-        val devices = manager.availableCommunicationDevices
-        val preferred = devices.firstOrNull { it.type in setOf(AudioDeviceInfo.TYPE_BLE_HEADSET,
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_WIRED_HEADSET,
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET,
-            AudioDeviceInfo.TYPE_HEARING_AID) }
-            ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-        if (preferred != null && manager.communicationDevice?.id != preferred.id) {
-            runCatching { manager.setCommunicationDevice(preferred) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val devices = manager.availableCommunicationDevices
+            val preferred = devices.firstOrNull { it.type in setOf(AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET,
+                AudioDeviceInfo.TYPE_HEARING_AID) }
+                ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            if (preferred != null && manager.communicationDevice?.id != preferred.id) {
+                runCatching { manager.setCommunicationDevice(preferred) }
+            }
+            return
+        }
+        selectPreferredDeviceLegacy()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun selectPreferredDeviceLegacy() {
+        val devices = runCatching { manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrDefault(emptyArray())
+        val wired = devices.any { it.type in setOf(
+            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID) }
+        val bluetooth = devices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        when {
+            wired -> {
+                runCatching { if (manager.isBluetoothScoOn) manager.stopBluetoothSco() }
+                manager.isSpeakerphoneOn = false
+            }
+            bluetooth -> {
+                manager.isSpeakerphoneOn = false
+                if (!manager.isBluetoothScoOn) runCatching { manager.startBluetoothSco() }
+            }
+            else -> manager.isSpeakerphoneOn = true
         }
     }
 

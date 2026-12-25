@@ -2,13 +2,13 @@ package com.skyphone.overlay.input
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.accessibilityservice.InputMethod
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -17,7 +17,6 @@ import android.provider.Settings
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.inputmethod.EditorInfo
 import com.skyphone.overlay.OverlayLog
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -279,15 +278,9 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
 
     override suspend fun typeText(text: String): String {
         if (text.isEmpty()) return InputStatus.EMPTY
-        runCatching {
-            val ic = inputMethod?.currentInputConnection
-            if (ic != null) {
-                ic.commitText(text, 1, null)
-                lastTextTarget = null
-                return InputStatus.IME_COMMIT_TEXT
-            }
-        }.onFailure {
-            OverlayLog.w("commitText failed")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && ImeInput.commitText(this, text)) {
+            lastTextTarget = null
+            return InputStatus.IME_COMMIT_TEXT
         }
 
         val focused = findEditableFocus(rootInActiveWindow)
@@ -315,56 +308,66 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
     }
 
     override suspend fun pressEnter(): String {
-        val im = runCatching { inputMethod }.getOrNull()
-        val ic = runCatching { im?.currentInputConnection }.getOrNull()
-        val options = runCatching { im?.currentInputEditorInfo?.imeOptions ?: 0 }.getOrDefault(0)
-        return dispatchEnter(
-            hasImeConnection = ic != null,
-            imeAction = options and EditorInfo.IME_MASK_ACTION,
-            imeNoEnterAction = (options and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0,
-            performImeAction = { action ->
-                runCatching { ic?.performEditorAction(action); true }.getOrDefault(false)
-            },
-            sendImeEnter = { sendImeKey(ic, KeyEvent.KEYCODE_ENTER) },
-            findNodeTarget = { withKeyTarget(::nodeEnterTarget) },
-        ).also { status ->
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val state = ImeInput.enterState(this)
+            dispatchEnter(
+                hasImeConnection = state.hasConnection,
+                imeAction = state.action,
+                imeNoEnterAction = state.noEnterAction,
+                performImeAction = { action ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        ImeInput.performEditorAction(this, action)
+                    } else false
+                },
+                sendImeEnter = { sendImeKey(KeyEvent.KEYCODE_ENTER) },
+                findNodeTarget = { withKeyTarget(::nodeEnterTarget) },
+            )
+        } else {
+            dispatchEnter(
+                hasImeConnection = false,
+                imeAction = InputKey.IME_ACTION_UNSPECIFIED,
+                imeNoEnterAction = false,
+                performImeAction = { false },
+                sendImeEnter = { false },
+                findNodeTarget = { withKeyTarget(::nodeEnterTarget) },
+            )
+        }
+        return result.also { status ->
             if (status != InputStatus.NO_INPUT_TARGET && status != InputStatus.UNHANDLED) {
                 lastTextTarget = null
             }
         }
     }
 
-    override suspend fun pressKeyCode(keyCode: Int): Boolean =
-        sendImeKey(inputMethod?.currentInputConnection, keyCode)
+    override suspend fun pressKeyCode(keyCode: Int): Boolean = sendImeKey(keyCode)
 
     override suspend fun backspace(): String {
-        val ic = inputMethod?.currentInputConnection
-        if (ic != null) {
-            if (runCatching { ic.deleteSurroundingText(1, 0); true }.getOrDefault(false)) {
-                return InputStatus.IME_DELETE
-            }
-            if (sendImeKey(ic, KeyEvent.KEYCODE_DEL)) return InputStatus.IME_KEYEVENT
+        val hasIme = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && ImeInput.hasConnection(this)
+        if (hasIme && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ImeInput.deleteSurroundingText(this, 1, 0)) return InputStatus.IME_DELETE
+            if (sendImeKey(KeyEvent.KEYCODE_DEL)) return InputStatus.IME_KEYEVENT
         }
         return withKeyTarget { node ->
             if (node.isPassword) return@withKeyTarget InputStatus.UNHANDLED
             val current = node.text?.toString().orEmpty()
             if (current.isEmpty()) return@withKeyTarget InputStatus.NODE_EMPTY
             if (setNodeText(node, dropLastCodePoint(current))) InputStatus.NODE_SET_TEXT else InputStatus.UNHANDLED
-        } ?: if (ic != null) InputStatus.UNHANDLED else InputStatus.NO_INPUT_TARGET
+        } ?: if (hasIme) InputStatus.UNHANDLED else InputStatus.NO_INPUT_TARGET
     }
 
     override suspend fun performHotkey(chord: String): String {
-        val ic = runCatching { inputMethod?.currentInputConnection }.getOrNull()
+        val hasIme = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && ImeInput.hasConnection(this)
         val root = rootInActiveWindow
         val target = root?.let(::resolveKeyTarget)
         try {
             if (target != null && (!target.isEditable || !target.isEnabled || !target.isVisibleToUser || target.isPassword)) {
                 return InputStatus.UNHANDLED
             }
-            if (ic == null && target == null) return InputStatus.NO_INPUT_TARGET
+            if (!hasIme && target == null) return InputStatus.NO_INPUT_TARGET
             when (chord) {
                 "ctrl+a" -> {
-                    if (ic != null && runCatching { ic.performContextMenuAction(android.R.id.selectAll); true }.getOrDefault(false)) {
+                    if (hasIme && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ImeInput.performContextMenuAction(this, android.R.id.selectAll)) {
                         return InputStatus.IME_CONTEXT_MENU
                     }
                     if (target != null) {
@@ -379,7 +382,7 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
                             }
                         }
                     }
-                    if (sendImeKeyWithMeta(ic, KeyEvent.KEYCODE_A, KeyEvent.META_CTRL_ON)) return InputStatus.IME_KEYEVENT
+                    if (sendImeKey(KeyEvent.KEYCODE_A, KeyEvent.META_CTRL_ON)) return InputStatus.IME_KEYEVENT
                 }
                 "ctrl+c", "ctrl+x", "ctrl+v" -> {
                     val (menuId, nodeAction, keyCode) = when (chord) {
@@ -387,17 +390,18 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
                         "ctrl+x" -> Triple(android.R.id.cut, AccessibilityNodeInfo.ACTION_CUT, KeyEvent.KEYCODE_X)
                         else -> Triple(android.R.id.paste, AccessibilityNodeInfo.ACTION_PASTE, KeyEvent.KEYCODE_V)
                     }
-                    if (ic != null && runCatching { ic.performContextMenuAction(menuId); true }.getOrDefault(false)) {
+                    if (hasIme && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ImeInput.performContextMenuAction(this, menuId)) {
                         return InputStatus.IME_CONTEXT_MENU
                     }
                     if (target != null && runCatching { target.performAction(nodeAction) }.getOrDefault(false)) {
                         return InputStatus.NODE_CONTEXT_MENU
                     }
-                    if (sendImeKeyWithMeta(ic, keyCode, KeyEvent.META_CTRL_ON)) return InputStatus.IME_KEYEVENT
+                    if (sendImeKey(keyCode, KeyEvent.META_CTRL_ON)) return InputStatus.IME_KEYEVENT
                 }
                 "ctrl+z", "ctrl+shift+z" -> {
                     val meta = KeyEvent.META_CTRL_ON or (if (chord == "ctrl+shift+z") KeyEvent.META_SHIFT_ON else 0)
-                    if (sendImeKeyWithMeta(ic, KeyEvent.KEYCODE_Z, meta)) return InputStatus.IME_KEYEVENT
+                    if (sendImeKey(KeyEvent.KEYCODE_Z, meta)) return InputStatus.IME_KEYEVENT
                 }
             }
             return InputStatus.UNHANDLED
@@ -406,23 +410,11 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
         }
     }
 
-    private fun sendImeKey(ic: InputMethod.AccessibilityInputConnection?, keyCode: Int): Boolean {
-        if (ic == null) return false
-        return runCatching {
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
-            true
-        }.getOrDefault(false)
-    }
-
-    private fun sendImeKeyWithMeta(ic: InputMethod.AccessibilityInputConnection?, keyCode: Int, meta: Int): Boolean {
-        if (ic == null) return false
-        return runCatching {
-            val now = SystemClock.uptimeMillis()
-            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta))
-            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta))
-            true
-        }.getOrDefault(false)
+    private fun sendImeKey(keyCode: Int, meta: Int = 0): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ImeInput.sendKeyEvent(this, keyCode, meta)
+        }
+        return false
     }
 
     private fun setNodeText(node: AccessibilityNodeInfo, text: CharSequence): Boolean {

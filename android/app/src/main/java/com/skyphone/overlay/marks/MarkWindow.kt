@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.Settings
 import android.view.Display
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import com.skyphone.overlay.capture.Geometry
@@ -32,50 +33,99 @@ internal class MarkWindow private constructor(private val app: Context, stop: ((
     private val display = app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
     private val ctx = app.createDisplayContext(display).createWindowContext(LayoutParams.TYPE_APPLICATION_OVERLAY, null)
     private val wm = ctx.getSystemService(WindowManager::class.java)
-    val controls = stop?.let { SessionOverlay(ctx, it, ::activateControls) }
+    // Per-region touchable surfaces require API 33. Before that the full-screen board stays pass-through
+    // and the controls get their own wrap-content touchable window so the rest of the screen works.
+    private val legacyControls = stop != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+    val controls = stop?.let { SessionOverlay(ctx, it, ::activateControls, legacyControls, ::moveLegacyControls) }
     val annotationsEnabled get() = prefs.getBoolean("marks_text", true) || prefs.getBoolean("marks_shapes", true)
     private val board = Board(ctx)
-    private val root = controls ?: board
     private val stream = MarkStream()
+    private val windows = mutableListOf<View>()
     private lateinit var params: LayoutParams
     private var controlsActivated = false
+    private var lastControlsX = Int.MIN_VALUE
+    private var lastControlsY = Int.MIN_VALUE
 
     init {
         if (controls != null) {
-            controls.addView(board, 0)
             board.captions = Consumer(controls::setCaption)
+            if (!legacyControls) controls.addView(board, 0)
             redraw()
         }
-        params = LayoutParams(-1, -1, LayoutParams.TYPE_APPLICATION_OVERLAY,
+        val maxObscuringOpacity = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ctx.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch
+        } else {
+            // Android 11 does not restrict touches through pass-through overlays by alpha.
+            1f
+        }
+        if (legacyControls && controls != null) {
+            val boardParams = fullscreenParams().apply {
+                alpha = BoardMetrics.windowAlpha(false, false, maxObscuringOpacity)
+                title = "Skyphone Marks"
+            }
+            wm.addView(board, boardParams)
+            windows += board
+            params = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                LayoutParams.TYPE_APPLICATION_OVERLAY,
+                LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.TRANSLUCENT).apply {
+                setFitInsetsTypes(0)
+                layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                gravity = Gravity.TOP or Gravity.LEFT
+                alpha = 1f
+                title = "Skyphone"
+            }
+            wm.addView(controls, params)
+            windows += controls
+            controlsActivated = true
+        } else {
+            val target: View = controls ?: board
+            val windowParams = fullscreenParams().apply {
+                // Android 12+ blocks touches passing through FLAG_NOT_TOUCHABLE overlays whose window
+                // alpha exceeds maximumObscuringOpacityForTouch. Pure annotation windows stay pass-through
+                // and keep that cap; the session window starts transparent + NOT_TOUCHABLE, then becomes
+                // fully opaque once its touchable region is restricted to the control panel.
+                alpha = BoardMetrics.windowAlpha(controls != null, false, maxObscuringOpacity)
+                title = if (controls == null) "Skyphone Marks" else "Skyphone"
+            }
+            params = windowParams
+            wm.addView(target, windowParams)
+            windows += target
+        }
+    }
+
+    private fun fullscreenParams(): LayoutParams =
+        LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
+            LayoutParams.TYPE_APPLICATION_OVERLAY,
             LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCHABLE or
             LayoutParams.FLAG_LAYOUT_IN_SCREEN or LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT).apply {
             setFitInsetsTypes(0)
             layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             gravity = Gravity.TOP or Gravity.START
-            // Android 12+ blocks touches passing through FLAG_NOT_TOUCHABLE overlays whose window
-            // alpha exceeds maximumObscuringOpacityForTouch. Pure annotation windows stay pass-through
-            // and keep that cap; the session window starts transparent + NOT_TOUCHABLE, then becomes
-            // fully opaque once its touchable region is restricted to the control panel.
-            val maxObscuringOpacity = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                ctx.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch
-            } else {
-                // Android 11 does not restrict touches through pass-through overlays by alpha.
-                1f
-            }
-            alpha = BoardMetrics.windowAlpha(controls != null, false, maxObscuringOpacity)
-            title = if (controls == null) "Skyphone Marks" else "Skyphone"
         }
-        wm.addView(root, params)
-    }
 
     private fun activateControls() {
-        if (controls == null || controlsActivated || !root.isAttachedToWindow) return
+        val controls = controls ?: return
+        if (legacyControls || controlsActivated || !controls.isAttachedToWindow) return
         params.flags = params.flags and LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         params.alpha = BoardMetrics.windowAlpha(true, true, 1f)
-        runCatching { wm.updateViewLayout(root, params) }.onSuccess { controlsActivated = true }
+        runCatching { wm.updateViewLayout(controls, params) }.onSuccess { controlsActivated = true }
     }
-    val attached get() = root.isAttachedToWindow
+
+    private fun moveLegacyControls(left: Int, top: Int) {
+        val controls = controls ?: return
+        if (!legacyControls || (left == lastControlsX && top == lastControlsY)) return
+        params.x = left
+        params.y = top
+        if (runCatching { wm.updateViewLayout(controls, params); true }.getOrDefault(false)) {
+            lastControlsX = left
+            lastControlsY = top
+        }
+    }
+
+    val attached get() = windows.isNotEmpty() && windows.all { it.isAttachedToWindow }
     fun redraw() {
         val alpha = BoardMetrics.labelAlpha(1f, prefs.getInt(REPLY_TRANSPARENCY, 0))
         controls?.setCaptionStyle(prefs.getInt("marks_size", 16), alpha)
@@ -106,6 +156,9 @@ internal class MarkWindow private constructor(private val app: Context, stop: ((
         if (current !== this) return
         active = null
         clear()
-        if (root.parent != null) runCatching { wm.removeViewImmediate(root) }
+        for (view in windows.asReversed()) {
+            if (view.parent != null) runCatching { wm.removeViewImmediate(view) }
+        }
+        windows.clear()
     }
 }
