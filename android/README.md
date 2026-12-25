@@ -3,6 +3,16 @@
 手机独立运行。麦克风与远端回复使用原生 WebRTC 音轨，服务端是否下发语音取决于会话能力。控制流程为
 `MediaProjection` 本机采屏 → `org.webrtc` H.264 推流至 ChatGPT Skydive (`/realtime/sd`) → `skydive_v1` DataChannel 接收 `computer.*` 动作 → 通过无障碍服务或 Root 执行触控与输入 → 回传 `computer.command.results`。
 
+## Android 11（API 30）兼容分支
+
+本分支将 `minSdk` 降至 30，并在 Android 11 上使用降级实现：
+
+- 无障碍点击、长按、滑动、双指缩放、返回/Home/最近任务、节点 `ACTION_SET_TEXT` 与剪贴板粘贴可用。Android 13 才提供的 `AccessibilityService.inputMethod` 文字通道（含 `IME_ACTION`、软键盘按键事件与部分编辑快捷键）不可用，文字输入回退到节点/剪贴板，Enter 与撤销类快捷键按节点能力降级。
+- 会话控制条在 Android 11/12 使用独立的 `WRAP_CONTENT` 可触摸悬浮窗，标注仍绘制在全屏穿透窗口中；Android 13+ 才支持通过 `rootSurfaceControl.setTouchableRegion` 合并为单窗口。Android 12+ 的悬浮窗遮挡透明度限制在 Android 11 上不生效。
+- 音频路由在 Android 12 以下回退到 `isSpeakerphoneOn` / `startBluetoothSco` / `stopBluetoothSco`，Android 12+ 使用 `CommunicationDevice` API。
+- Root 模式仍主要面向 Android 13/14；内置 LSPosed 模块依赖 API 101+，不适用于 Android 11。
+- GitHub Actions 工作流 `.github/workflows/android11.yml` 运行单测、`lintDebug` 与 `assembleDebug`，并上传 `app-debug.apk` 构建产物。
+
 ## 构建要求
 
 - JDK 21（例如 `export JAVA_HOME=/opt/homebrew/opt/openjdk@21`）
