@@ -174,6 +174,14 @@ class OverlayService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @Suppress("DEPRECATION")
+    private fun Intent.projectionResultData(): Intent? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             STOP -> stopSession("user_stop")
@@ -183,7 +191,7 @@ class OverlayService : Service() {
                 permissions = intent.getLongExtra("permissions", 0)
                 startupJob = scope.launch {
                     try {
-                        val data = requireNotNull(intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java))
+                        val data = requireNotNull(intent.projectionResultData())
                         val code = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                         require(code == Activity.RESULT_OK)
                         startForeground(NOTIF_ID, buildNotification("连接中"),
@@ -734,8 +742,10 @@ class OverlayService : Service() {
             .setColor(Color.BLACK)
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
-            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+                }
                 if (Build.VERSION.SDK_INT >= 36 &&
                     getSystemService(NotificationManager::class.java).canPostPromotedNotifications()) {
                     setShortCriticalText(text)

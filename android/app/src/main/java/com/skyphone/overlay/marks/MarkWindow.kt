@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.input.InputManager
+import android.os.Build
 import android.provider.Settings
 import android.view.Display
 import android.view.Gravity
@@ -56,8 +57,13 @@ internal class MarkWindow private constructor(private val app: Context, stop: ((
             // alpha exceeds maximumObscuringOpacityForTouch. Pure annotation windows stay pass-through
             // and keep that cap; the session window starts transparent + NOT_TOUCHABLE, then becomes
             // fully opaque once its touchable region is restricted to the control panel.
-            alpha = BoardMetrics.windowAlpha(controls != null, false,
-                ctx.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch)
+            val maxObscuringOpacity = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                ctx.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch
+            } else {
+                // Android 11 does not restrict touches through pass-through overlays by alpha.
+                1f
+            }
+            alpha = BoardMetrics.windowAlpha(controls != null, false, maxObscuringOpacity)
             title = if (controls == null) "Skyphone Marks" else "Skyphone"
         }
         wm.addView(root, params)

@@ -560,8 +560,10 @@ class MainActivity : Activity() {
                 }.setNegativeButton("稍后", null).show()
             Step.CONNECTING, Step.LIVE, Step.RUNNING, Step.MUTED -> OverlayService.instance?.stopSession("user_stop")
             Step.READY, Step.CANCELLED, Step.RETRY -> {
-                if (!prefs.getBoolean("asked_notify", false) &&
-                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !prefs.getBoolean("asked_notify", false) &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                if (needsNotificationPermission) {
                     prefs.edit().putBoolean("asked_notify", true).apply()
                     prompt(Step.READY)
                     requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY)
